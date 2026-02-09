@@ -10,6 +10,7 @@ import pandas as pd
 from datetime import datetime
 import logging
 import re
+from io import BytesIO
 import sys
 
 # Configurações de URL e Pastas
@@ -199,9 +200,61 @@ def consolidar_dados(arquivos_despesas):
         return None, inconsistencias
 
     df_final = pd.concat(dados_list, ignore_index=True)
+
+    mapping = {}
+    reg_aliases = ['registro_ans', 'reg_ans', 'reg_ans']
+    cnpj_aliases = ['cnpj', 'cnpj_operadora']
+
+    for root, _, files in os.walk(PASTA_EXTRAIDOS):
+        for fname in files:
+            if not fname.lower().endswith(('.csv', '.txt', '.xlsx')):
+                continue
+            caminho = os.path.join(root, fname)
+            try:
+                df_temp = normalizar_dados(caminho)
+                if df_temp is None:
+                    continue
+                cols = set(df_temp.columns)
+                reg_col = next((c for c in cols if c in reg_aliases), None)
+                cnpj_col = next((c for c in cols if c in cnpj_aliases), None)
+                if reg_col and cnpj_col:
+                    # coletar mapeamento
+                    for r, c in zip(df_temp[reg_col].astype(str), df_temp[cnpj_col].astype(str)):
+                        r = r.strip()
+                        c = re.sub(r"\D", "", str(c)).zfill(14)
+                        if r and c and c != '0'*14:
+                            if r not in mapping:
+                                mapping[r] = c
+            except Exception:
+                continue
+
+    logging.info(f"Mapeamento local encontrado (pares registro->cnpj): {len(mapping)}")
+
+    #limpar coluna cnpj
+    def _clean_cnpj(v):
+        if pd.isna(v):
+            return ''
+        s = str(v)
+        s = re.sub(r"\D", "", s)
+        return s
+
+    df_final['cnpj'] = df_final['cnpj'].apply(_clean_cnpj)
+
+    # preencher a partir do mapeamento local
+    if mapping:
+        mask_empty = df_final['cnpj'] == ''
+        df_final.loc[mask_empty, 'cnpj'] = df_final.loc[mask_empty, 'registro_ans'].map(mapping).fillna('')
+
+    #usar registro_ans quando ainda não houver cnpj
+    mask_empty = df_final['cnpj'] == ''
+    df_final.loc[mask_empty, 'cnpj'] = df_final.loc[mask_empty, 'registro_ans'].astype(str)
+
+    # padronizar para 14 dígitos 
+    df_final['cnpj'] = df_final['cnpj'].astype(str).str.replace(r"\D", "", regex=True).str.zfill(14)
+
     return df_final, inconsistencias
 
-# ==================== 4. SALVAMENTO E EXECUÇÃO ====================
+#SALVAMENTO E EXECUÇÃO 
 
 def salvar_consolidado(df, caminho_saida, inconsistencias):
     try:
@@ -246,13 +299,21 @@ def main():
     df_final, inc = consolidar_dados(arquivos_identificados)
     
     if df_final is not None:
+        
         caminho_csv = os.path.join(PASTA_DOWNLOAD, "consolidado_despesas.csv")
-        zip_res = salvar_consolidado(df_final, caminho_csv, inc)
+        df_export = pd.DataFrame()
+        df_export['CNPJ'] = df_final['cnpj']
+        df_export['RazaoSocial'] = df_final['razao_social']
+        df_export['Trimestre'] = df_final['trimestre']
+        df_export['Ano'] = df_final['ano']
+        df_export['ValorDespesas'] = df_final['despesa']
+
+        zip_res = salvar_consolidado(df_export, caminho_csv, inc)
         logging.info(f"Sucesso! Arquivo final: {zip_res}")
     else:
         logging.error("A consolidação falhou. Verifique os nomes das colunas nos arquivos baixados.")
 
-    # depois de baixar/extrair zips e preencher arquivos_identificados
+    #baixar/extrair zips 
     logging.info(f"arquivos_identificados (len={len(arquivos_identificados)}): {arquivos_identificados[:20]}")
 
     logging.info("Listando arquivos extraídos em PASTA_EXTRAIDOS:")
