@@ -12,9 +12,8 @@ import logging
 import re
 import sys
 
-
 # Configurações de URL e Pastas
-BASE_URL = "https://dadosabertos.ans.gov.br/FTP/PDA/informacoes_consolidadas_de_beneficiarios-024/"
+BASE_URL = "https://dadosabertos.ans.gov.br/FTP/PDA/demonstracoes_contabeis/"
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 PASTA_DOWNLOAD = os.path.join(SCRIPT_DIR, "demonstracoes_contabeis")
 PASTA_EXTRAIDOS = os.path.join(PASTA_DOWNLOAD, "extraidos")
@@ -22,8 +21,6 @@ HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/
 
 os.makedirs(PASTA_DOWNLOAD, exist_ok=True)
 os.makedirs(PASTA_EXTRAIDOS, exist_ok=True)
-
-logging.basicConfig(stream=sys.stdout, level=logging.INFO, format='%(levelname)s:%(name)s:%(message)s')
 
 # ACESSO E MAPEAMENTO DE TRIMESTRES
 
@@ -40,6 +37,7 @@ def obter_trimestres_do_ano(ano):
             href = link.get('href').strip()
             
             # Procura por padrões de trimestres nos nomes dos arquivos
+            # Padrões: 1T2024.zip, 2024_1_trimestre.zip, 2013-1t.zip, etc
             match = re.search(rf'([1-5])[Tt_-]?{ano}', href)
             if match:
                 numero_tri = match.group(1)
@@ -67,7 +65,7 @@ def obter_trimestres_disponiveis():
                     lista_anos_tri.append((ano, tri))
 
         lista_anos_tri.sort(key=lambda x: x[1], reverse=True)
-        return lista_anos_tri[:3] 
+        return lista_anos_tri[:3] # Retorna os últimos 3 trimestres
     except Exception as e:
         logging.error(f"Erro ao acessar a API: {e}")
         return []
@@ -75,7 +73,7 @@ def obter_trimestres_disponiveis():
 #2. DOWNLOAD E EXTRAÇÃO
 
 def baixar_arquivos_trimestres(ano, trimestre_padrao):
-    # Busca na raiz do ano
+    # Busca na raiz do ano, não em subpastas
     url_ano = urljoin(BASE_URL, f"{ano}/")
     numero_tri = trimestre_padrao[0]
     arquivos_baixados = []
@@ -149,113 +147,61 @@ def consolidar_dados(arquivos_despesas):
     dados_list = []
     inconsistencias = {'cnpj_duplicado': [], 'formato_inconsistente': []}
 
-#     mapeamento = {
-#         'registro_ans': ['registro_ans', 'reg_ans', 'reg_ans'],
-#         'cnpj': ['cnpj', 'cnpj_operadora'],
-#         'razao_social': ['razao_social', 'nome_operadora', 'descricao'],
-#         'despesa': ['vl_eventos', 'vl_sinistros', 'vl_movimentacao', 'vl_saldo_final', 'vl_saldo_inicial']
-#     }
+    mapeamento = {
+        'registro_ans': ['registro_ans', 'reg_ans', 'reg_ans'],
+        'cnpj': ['cnpj', 'cnpj_operadora'],
+        'razao_social': ['razao_social', 'nome_operadora', 'descricao'],
+        'despesa': ['vl_eventos', 'vl_sinistros', 'vl_movimentacao', 'vl_saldo_final', 'vl_saldo_inicial']
+    }
 
-#     for caminho, ano, tri in arquivos_despesas:
-#         df = normalizar_dados(caminho)
-#         if df is None:
-#             inconsistencias['formato_inconsistente'].append(caminho)
-#             continue
+    for caminho, ano, tri in arquivos_despesas:
+        df = normalizar_dados(caminho)
+        if df is None:
+            inconsistencias['formato_inconsistente'].append(caminho)
+            continue
 
-#         cols = set(df.columns)
-#         col_map = {}
-#         for padrao, aliases in mapeamento.items():
-#             for a in aliases:
-#                 if a in cols:
-#                     col_map[padrao] = a
-#                     break
+        cols = set(df.columns)
+        col_map = {}
+        for padrao, aliases in mapeamento.items():
+            for a in aliases:
+                if a in cols:
+                    col_map[padrao] = a
+                    break
 
-#         # valida colunas mínimas
-#         if 'registro_ans' not in col_map or 'despesa' not in col_map:
-#             logging.warning(f"Pular arquivo (colunas obrigatórias ausentes): {caminho} -> {list(df.columns)}")
-#             inconsistencias['formato_inconsistente'].append(caminho)
-#             continue
+        # valida colunas mínimas
+        if 'registro_ans' not in col_map or 'despesa' not in col_map:
+            logging.warning(f"Pular arquivo (colunas obrigatórias ausentes): {caminho} -> {list(df.columns)}")
+            inconsistencias['formato_inconsistente'].append(caminho)
+            continue
 
-#         out = pd.DataFrame()
-#         out['registro_ans'] = df[col_map['registro_ans']].astype(str).str.strip()
-#         out['cnpj'] = df[col_map['cnpj']] if 'cnpj' in col_map else None
-#         if 'razao_social' in col_map:
-#             out['razao_social'] = df[col_map['razao_social']]
-#         else:
-#             out['razao_social'] = df[col_map['registro_ans']]  # fallback se não houver nome
+        out = pd.DataFrame()
+        out['registro_ans'] = df[col_map['registro_ans']].astype(str).str.strip()
+        out['cnpj'] = df[col_map['cnpj']] if 'cnpj' in col_map else None
+        if 'razao_social' in col_map:
+            out['razao_social'] = df[col_map['razao_social']]
+        else:
+            out['razao_social'] = df[col_map['registro_ans']]  # fallback se não houver nome
 
-#         out['despesa'] = df[col_map['despesa']].astype(str)
+        out['despesa'] = df[col_map['despesa']].astype(str)
 
-#         # limpeza numérica: remove caracteres não numéricos, converte vírgula->ponto
-#         out['despesa'] = out['despesa'].str.replace(r'[^\d\-,.]', '', regex=True).str.replace('.', '', regex=False).str.replace(',', '.', regex=False)
-#         out['despesa'] = pd.to_numeric(out['despesa'], errors='coerce').fillna(0)
+        # limpeza numérica: remove caracteres não numéricos, converte vírgula->ponto
+        out['despesa'] = out['despesa'].str.replace(r'[^\d\-,.]', '', regex=True).str.replace('.', '', regex=False).str.replace(',', '.', regex=False)
+        out['despesa'] = pd.to_numeric(out['despesa'], errors='coerce').fillna(0)
 
-#         out['ano'] = ano
-#         out['trimestre'] = tri
-#         out['suspeito'] = out['despesa'] <= 0
+        out['ano'] = ano
+        out['trimestre'] = tri
+        out['suspeito'] = out['despesa'] <= 0
 
-#         dados_list.append(out)
-#         logging.info(f"Consolidado: {os.path.basename(caminho)}")
+        dados_list.append(out)
+        logging.info(f"Consolidado: {os.path.basename(caminho)}")
 
-#     if not dados_list:
-#         return None, inconsistencias
+    if not dados_list:
+        return None, inconsistencias
 
-#     df_final = pd.concat(dados_list, ignore_index=True)
+    df_final = pd.concat(dados_list, ignore_index=True)
+    return df_final, inconsistencias
 
-#     mapping = {}
-#     reg_aliases = ['registro_ans', 'reg_ans', 'reg_ans']
-#     cnpj_aliases = ['cnpj', 'cnpj_operadora']
-
-    for root, _, files in os.walk(PASTA_EXTRAIDOS):
-        for fname in files:
-            if not fname.lower().endswith(('.csv', '.txt', '.xlsx')):
-                continue
-            caminho = os.path.join(root, fname)
-    #         try:
-    #             df_temp = normalizar_dados(caminho)
-    #             if df_temp is None:
-    #                 continue
-    #             cols = set(df_temp.columns)
-    #             reg_col = next((c for c in cols if c in reg_aliases), None)
-    #             cnpj_col = next((c for c in cols if c in cnpj_aliases), None)
-    #             if reg_col and cnpj_col:
-    #                 # coletar mapeamento
-    #                 for r, c in zip(df_temp[reg_col].astype(str), df_temp[cnpj_col].astype(str)):
-    #                     r = r.strip()
-    #                     c = re.sub(r"\D", "", str(c)).zfill(14)
-    #                     if r and c and c != '0'*14:
-    #                         if r not in mapping:
-    #                             mapping[r] = c
-    #         except Exception:
-    #             continue
-
-    # logging.info(f"Mapeamento local encontrado (pares registro->cnpj): {len(mapping)}")
-
-    #limpar coluna cnpj
-    # def _clean_cnpj(v):
-    #     if pd.isna(v):
-    #         return ''
-    #     s = str(v)
-    #     s = re.sub(r"\D", "", s)
-    #     return s
-
-    # df_final['cnpj'] = df_final['cnpj'].apply(_clean_cnpj)
-
-    # preencher a partir do mapeamento local
-    # if mapping:
-    #     mask_empty = df_final['cnpj'] == ''
-    #     df_final.loc[mask_empty, 'cnpj'] = df_final.loc[mask_empty, 'registro_ans'].map(mapping).fillna('')
-
-    # #usar registro_ans quando ainda não houver cnpj
-    # mask_empty = df_final['cnpj'] == ''
-    # df_final.loc[mask_empty, 'cnpj'] = df_final.loc[mask_empty, 'registro_ans'].astype(str)
-
-    # # padronizar para 14 dígitos 
-    # df_final['cnpj'] = df_final['cnpj'].astype(str).str.replace(r"\D", "", regex=True).str.zfill(14)
-
-    # return df_final, inconsistencias
-
-#SALVAMENTO E EXECUÇÃO 
+# ==================== 4. SALVAMENTO E EXECUÇÃO ====================
 
 def salvar_consolidado(df, caminho_saida, inconsistencias):
     try:
@@ -300,21 +246,13 @@ def main():
     df_final, inc = consolidar_dados(arquivos_identificados)
     
     if df_final is not None:
-        
         caminho_csv = os.path.join(PASTA_DOWNLOAD, "consolidado_despesas.csv")
-        df_export = pd.DataFrame()
-        df_export['CNPJ'] = df_final['cnpj']
-        df_export['RazaoSocial'] = df_final['razao_social']
-        df_export['Trimestre'] = df_final['trimestre']
-        df_export['Ano'] = df_final['ano']
-        df_export['ValorDespesas'] = df_final['despesa']
-
-        zip_res = salvar_consolidado(df_export, caminho_csv, inc)
+        zip_res = salvar_consolidado(df_final, caminho_csv, inc)
         logging.info(f"Sucesso! Arquivo final: {zip_res}")
     else:
         logging.error("A consolidação falhou. Verifique os nomes das colunas nos arquivos baixados.")
 
-    #baixar/extrair zips 
+    # depois de baixar/extrair zips e preencher arquivos_identificados
     logging.info(f"arquivos_identificados (len={len(arquivos_identificados)}): {arquivos_identificados[:20]}")
 
     logging.info("Listando arquivos extraídos em PASTA_EXTRAIDOS:")
